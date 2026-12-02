@@ -1,0 +1,9 @@
+service:
+  name: souza-store-online
+  type: web
+  env: node
+  plan: free
+  buildCommand: npm install && next build
+  startCommand: node server.mjs
+  healthCheckPath: /
+  rootDir: ./
