@@ -1,0 +1,343 @@
+// Souza Store Online — banco de dados principal
+// Desenvolvimento local usa SQLite. Para produção, migraremos para PostgreSQL.
+// Valores de status são Strings validadas pela aplicação (SQLite não possui enum nativo).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String    @id @default(cuid())
+  name            String
+  email           String    @unique
+  passwordHash    String
+  role            String    @default("CUSTOMER") // CUSTOMER | ADMIN
+  emailVerifiedAt DateTime?
+  image           String?
+  phone           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  sessions       Session[]
+  orders         Order[]
+  conversations  Conversation[] @relation("CustomerConversations")
+  messages       Message[]
+  attachments    Attachment[]
+  stockMovements StockMovement[]
+  deliveries     Delivery[]
+  emailLogs      EmailLog[]
+  notifications  Notification[]
+  auditLogs      AuditLog[]
+  tokens         AccountToken[]
+
+  @@index([role])
+}
+
+model AccountToken {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String // EMAIL_VERIFICATION | PASSWORD_RESET
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  ip        String?
+  userAgent String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Category {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  imageUrl    String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[]
+}
+
+model Product {
+  id                   String    @id @default(cuid())
+  name                 String
+  slug                 String    @unique
+  sku                  String    @unique
+  shortDescription     String?
+  description          String
+  priceCents           Int
+  compareAtPriceCents  Int?
+  // Estoque controla quantas licenças/acessos ainda estão disponíveis.
+  stock                Int       @default(0)
+  lowStockThreshold    Int       @default(5)
+  status               String    @default("ACTIVE") // DRAFT | ACTIVE | ARCHIVED
+  isFeatured           Boolean   @default(false)
+  productType          String    @default("DIGITAL") // DIGITAL
+  categoryId           String?
+  deliveryInstructions String?   // Conteúdo privado de entrega. Nunca deve ser enviado ao catálogo público.
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  category       Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  images         ProductImage[]
+  orderItems     OrderItem[]
+  stockMovements StockMovement[]
+  messages       Message[]
+
+  @@index([categoryId, status])
+  @@index([isFeatured, status])
+  @@index([stock])
+}
+
+model ProductImage {
+  id        String @id @default(cuid())
+  productId String
+  url       String
+  alt       String?
+  sortOrder Int    @default(0)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+}
+
+model StockMovement {
+  id        String   @id @default(cuid())
+  productId String
+  delta     Int
+  reason    String // SALE | RESTOCK | ADJUSTMENT | RETURN | CANCELLATION
+  note      String?
+  orderId   String?
+  actorId   String?
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  actor   User?   @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([productId, createdAt])
+  @@index([orderId])
+}
+
+model Order {
+  id              String    @id @default(cuid())
+  number          String    @unique
+  userId          String
+  status          String    @default("PENDING") // PENDING | PAID | PROCESSING | COMPLETED | CANCELLED | REFUNDED
+  paymentStatus   String    @default("PENDING") // PENDING | APPROVED | REJECTED | REFUNDED
+  paymentMethod   String? // PIX | CARD
+  subtotalCents   Int
+  discountCents   Int       @default(0)
+  totalCents      Int
+  customerName    String
+  customerEmail   String
+  customerPhone   String?
+  notes           String?
+  paidAt          DateTime?
+  canceledAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  items        OrderItem[]
+  payments     Payment[]
+  stockMovements StockMovement[]
+  emailLogs    EmailLog[]
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([number])
+}
+
+model OrderItem {
+  id             String    @id @default(cuid())
+  orderId        String
+  productId      String?
+  productName    String
+  productSku     String
+  imageUrl       String?
+  unitPriceCents Int
+  quantity       Int
+  totalCents     Int
+  deliveryStatus String    @default("PENDING") // PENDING | DELIVERED
+  deliveredAt    DateTime?
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product  Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  deliveries Delivery[]
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model Payment {
+  id                String   @id @default(cuid())
+  orderId           String
+  provider          String // MERCADO_PAGO, STRIPE, MANUAL
+  providerPaymentId String?
+  method            String // PIX | CARD | OTHER
+  status            String   @default("PENDING")
+  amountCents       Int
+  externalReference String?
+  metadata          String?
+  paidAt            DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerPaymentId])
+  @@index([orderId])
+}
+
+model Conversation {
+  id                 String    @id @default(cuid())
+  customerId         String
+  status             String    @default("OPEN") // OPEN | CLOSED
+  subject            String?
+  openKey            String?   @unique
+  lastMessageAt      DateTime  @default(now())
+  customerLastReadAt DateTime?
+  adminLastReadAt    DateTime?
+  adminUnreadCount   Int       @default(0)
+  customerUnreadCount Int      @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  customer User      @relation("CustomerConversations", fields: [customerId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@index([customerId, lastMessageAt])
+  @@index([status, lastMessageAt])
+}
+
+model Message {
+  id              String   @id @default(cuid())
+  conversationId  String
+  senderId        String?
+  senderRole      String   @default("CUSTOMER") // CUSTOMER | ADMIN | SYSTEM
+  type            String   @default("TEXT") // TEXT | IMAGE | FILE | PRODUCT | SYSTEM
+  body            String?
+  productId       String?
+  attachmentId    String?
+  clientMessageId String?
+  createdAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User?        @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  product      Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
+  attachment   Attachment?  @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+
+  @@unique([conversationId, clientMessageId])
+  @@index([conversationId, createdAt])
+}
+
+model Attachment {
+  id         String   @id @default(cuid())
+  uploaderId String
+  fileName   String
+  mimeType   String
+  size       Int
+  storageKey String   @unique
+  createdAt  DateTime @default(now())
+
+  uploader User      @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@index([uploaderId])
+}
+
+model Delivery {
+  id          String    @id @default(cuid())
+  orderItemId String
+  channel     String // CHAT | EMAIL | BOTH
+  status      String    @default("PENDING") // PENDING | SENT | FAILED
+  sentById    String?
+  sentAt      DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  sentBy    User?     @relation(fields: [sentById], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+}
+
+model EmailLog {
+  id                String   @id @default(cuid())
+  orderId           String?
+  userId            String?
+  recipient         String
+  subject           String
+  template          String
+  status            String   @default("PENDING") // PENDING | SENT | FAILED
+  providerMessageId String?
+  error             String?
+  createdAt         DateTime @default(now())
+
+  order  Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([recipient, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  String?
+  ip        String?
+  createdAt DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entity, entityId])
+}
+
+model StoreSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
